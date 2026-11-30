@@ -1,5 +1,6 @@
 """Windows desktop entry point; also supports headless packaging verification."""
 import argparse
+import ctypes
 import json
 import os
 import queue
@@ -9,12 +10,39 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from contextlib import contextmanager
+from ctypes import wintypes
 
-import uvicorn
-
-from backend.app import app
 from backend.version import VERSION
-from updates import check_update
+
+
+INSTANCE_MUTEX = r'Global\ZenTaoWorklog.kive231.SingleInstance'
+ERROR_ALREADY_EXISTS = 183
+
+
+@contextmanager
+def single_instance():
+    if sys.platform != 'win32':
+        yield True
+        return
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    create_mutex = kernel32.CreateMutexW
+    create_mutex.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    create_mutex.restype = wintypes.HANDLE
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+
+    ctypes.set_last_error(0)
+    handle = create_mutex(None, False, INSTANCE_MUTEX)
+    error = ctypes.get_last_error()
+    if not handle:
+        raise ctypes.WinError(error)
+    try:
+        yield error != ERROR_ALREADY_EXISTS
+    finally:
+        close_handle(handle)
 
 
 def emit(value):
@@ -60,6 +88,15 @@ def main():
         import tkinter
         emit({'ok': True, 'frontend': True, 'windows_vault': type(backend).__name__, 'tk': tkinter.TkVersion})
         return
+    with single_instance() as acquired:
+        if acquired:
+            run_workbench(args)
+
+
+def run_workbench(args):
+    import uvicorn
+    from backend.app import app
+
     port = args.port if args.port is not None else int(os.environ.get('WORKLOG_PORT', '8767'))
     if not 0 <= port <= 65535:
         raise ValueError('Port must be between 0 and 65535')
@@ -79,6 +116,7 @@ def main():
         return
     import tkinter as tk
     from tkinter import messagebox
+    from updates import check_update
     root = tk.Tk()
     root.title(f'工时簿 v{VERSION}')
     root.geometry('440x298')
